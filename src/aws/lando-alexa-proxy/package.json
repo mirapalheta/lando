@@ -6,7 +6,7 @@
   "type": "module",
   "main": "dist/index.mjs",
   "scripts": {
-    "build": "esbuild src/handler.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/index.mjs --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\"",
+    "build": "esbuild src/handler.ts --bundle --platform=node --target=node26 --format=esm --outfile=dist/index.mjs --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\"",
     "package": "npm run build && cd dist && zip -qr ../lambda.zip .",
     "test": "node --test --experimental-strip-types test/*.test.ts",
     "test:coverage": "mkdir -p coverage && node --test --experimental-strip-types --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=./coverage/lcov.info test/*.test.ts",
@@ -17,20 +17,20 @@
     "clean": "rm -rf dist lambda.zip coverage"
   },
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "dependencies": {
-    "@aws-sdk/client-secrets-manager": "^3.1173.0"
+    "@aws-sdk/client-secrets-manager": "^3.1189.0"
   },
   "devDependencies": {
-    "@types/aws-lambda": "^8.10.164",
-    "@types/node": "^24.19.2",
+    "@types/aws-lambda": "^8.10.165",
+    "@types/node": "^26.6.12",
     "@typescript-eslint/eslint-plugin": "^8.73.0",
     "@typescript-eslint/parser": "^8.73.0",
     "esbuild": "^0.28.2",
-    "eslint": "^10.15.0",
-    "eslint-config-prettier": "^10.1.8",
-    "prettier": "^3.10.1",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "prettier": "^3.10.2",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.73.0"
   },

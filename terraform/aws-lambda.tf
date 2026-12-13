@@ -70,7 +70,7 @@ resource "aws_cloudwatch_log_group" "alexa_proxy" {
 resource "aws_lambda_function" "alexa_proxy" {
   function_name = local.names.lambda_alexa_proxy
   role          = aws_iam_role.alexa_proxy.arn
-  runtime       = "nodejs24.x"
+  runtime       = "nodejs26.x"
   handler       = "index.handler"
   architectures = ["x86_64"]
 
