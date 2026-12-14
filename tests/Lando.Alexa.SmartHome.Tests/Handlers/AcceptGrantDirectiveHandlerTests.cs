@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -8,6 +10,7 @@ using Lando.Alexa.SmartHome.Models.Core;
 using Lando.Alexa.SmartHome.Models.ErrorResponse;
 using Lando.Alexa.SmartHome.Tests.Support;
 using Lando.Security;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -114,10 +117,50 @@ public class AcceptGrantDirectiveHandlerTests
     }
 
     /// <summary>
+    /// #218 regression: the "Handling directive … with payload" line serialises the
+    /// typed payload under redaction. It printed <c>grant.code</c> in clear (seen live
+    /// 2026-12-14 02:39:55 UTC) because <see cref="Grant.Code"/> was a plain string.
+    /// Both secrets must be masked in the log, and the real code must still reach LWA.
+    /// </summary>
+    [Fact]
+    public async Task Directive_log_line_masks_grant_code_and_grantee_token()
+    {
+        var logger = new RecordingLogger();
+        var (sut, _, client) = BuildSut(logger);
+        client.Setup(c => c.GetAsync("grantee-token", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TokenInfo { UserId = "amzn1.account.ABC" });
+        client.Setup(c => c.ExchangeCodeAsync("code-from-alexa", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Token { AccessToken = "at", RefreshToken = "rt", ExpiresIn = 3600 });
+
+        await sut.HandleAsync(BuildRequest(), CancellationToken.None);
+
+        var line = logger.Messages.Where(m => m.Contains("with payload:")).ShouldHaveSingleItem();
+        line.ShouldContain("\"code\":\"**********\"");
+        line.ShouldContain("\"token\":\"**********\"");
+        logger.Messages.ShouldAllBe(m => !m.Contains("code-from-alexa") && !m.Contains("grantee-token"));
+        client.Verify(c => c.ExchangeCodeAsync("code-from-alexa", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    /// The code still deserialises from Alexa's wire shape into <see cref="Grant.Code"/>.
+    /// </summary>
+    [Fact]
+    public void Grant_code_deserialises_from_wire_json()
+    {
+        var payload = JsonSerializer.Deserialize<AcceptGrantPayload>(
+            """{"grant":{"type":"OAuth2.AuthorizationCode","code":"ANUbUKCJqlBOpMhwYWxU"},"grantee":{"type":"BearerToken","token":"access-token-from-skill"}}""");
+
+        payload.ShouldNotBeNull();
+        payload.Grant.Code.Value.ShouldBe("ANUbUKCJqlBOpMhwYWxU");
+        payload.Grantee.Token.Value.ShouldBe("access-token-from-skill");
+    }
+
+    /// <summary>
     /// Composes the SUT around mocked <see cref="ITokenStore"/> + nested
     /// <see cref="ITokenClient"/>.
     /// </summary>
-    private static (AcceptGrantDirectiveHandler Sut, Mock<ITokenStore> Store, Mock<ITokenClient> Client) BuildSut()
+    private static (AcceptGrantDirectiveHandler Sut, Mock<ITokenStore> Store, Mock<ITokenClient> Client) BuildSut(
+        ILogger<AcceptGrantDirectiveHandler>? logger = null)
     {
         var client = new Mock<ITokenClient>();
         var store = new Mock<ITokenStore>();
@@ -125,7 +168,7 @@ public class AcceptGrantDirectiveHandlerTests
         store.Setup(s => s.SaveAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
         var sut = new AcceptGrantDirectiveHandler(validator: null!, JsonOptions, store.Object,
-            NullLogger<AcceptGrantDirectiveHandler>.Instance);
+            logger ?? NullLogger<AcceptGrantDirectiveHandler>.Instance);
         return (sut, store, client);
     }
 
@@ -134,7 +177,20 @@ public class AcceptGrantDirectiveHandlerTests
             Namespaces.Authorization, DirectiveNames.AcceptGrant,
             payload: new AcceptGrantPayload
             {
-                Grant = new Grant { Type = GrantType.OAuth2AuthorizationCode, Code = "code-from-alexa" },
+                Grant = new Grant { Type = GrantType.OAuth2AuthorizationCode, Code = new SecureString("code-from-alexa") },
                 Grantee = new Grantee { Type = "BearerToken", Token = new SecureString("grantee-token") },
             });
+
+    private sealed class RecordingLogger : ILogger<AcceptGrantDirectiveHandler>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Messages.Add(formatter(state, exception));
+    }
 }

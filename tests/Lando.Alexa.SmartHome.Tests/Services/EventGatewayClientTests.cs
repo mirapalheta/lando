@@ -192,7 +192,6 @@ public class EventGatewayClientTests
 
     [Theory]
     [InlineData(HttpStatusCode.BadRequest)]
-    [InlineData(HttpStatusCode.Unauthorized)]
     [InlineData(HttpStatusCode.Forbidden)]
     [InlineData(HttpStatusCode.NotFound)]
     public async Task Client_error_is_not_retried(HttpStatusCode status)
@@ -250,6 +249,102 @@ public class EventGatewayClientTests
         log.At(LogLevel.Information).ShouldContain(l => l.Contains("cancelled: attempts 1"));
     }
 
+    // ── 401: drop the rejected token, fetch a fresh one, retry once (OPEN-ITEMS #214) ──
+
+    [Fact]
+    public async Task Unauthorized_refreshes_the_token_and_resends_the_same_event_with_the_new_bearer()
+    {
+        var handler = new ScriptedHandler((attempt, _) => Respond(attempt == 1 ? HttpStatusCode.Unauthorized : HttpStatusCode.Accepted));
+        var store = StoreMock(("a", "stale"));
+        store.Setup(s => s.GetAsync("a", It.IsAny<CancellationToken>())).ReturnsAsync(("fresh", 3600));
+        var log = new RecordingLogger();
+        var sut = BuildSut(handler, store.Object, log);
+
+        var ok = await Send(sut);
+
+        ok.ShouldBeTrue();
+        handler.Bearers.ShouldBe(["stale", "fresh"]);
+        handler.Bodies.Count.ShouldBe(2);
+        handler.Bodies[0].ShouldContain("stale");
+        handler.Bodies[1].ShouldContain("fresh");
+        handler.Bodies[1].ShouldNotContain("stale");
+        MessageId(handler.Bodies[1]).ShouldBe(MessageId(handler.Bodies[0]));
+        store.Verify(s => s.Invalidate("a", "stale"), Times.Once);
+        log.At(LogLevel.Warning).ShouldHaveSingleItem().ShouldContain("status 401");
+        log.At(LogLevel.Error).ShouldBeEmpty();
+        log.SentLine().ShouldContain("attempts 2, status 202");
+    }
+
+    [Fact]
+    public async Task Unauthorized_twice_is_final_after_one_refresh()
+    {
+        var handler = new ScriptedHandler((_, _) => Respond(HttpStatusCode.Unauthorized));
+        var store = StoreMock(("a", "stale"));
+        store.Setup(s => s.GetAsync("a", It.IsAny<CancellationToken>())).ReturnsAsync(("fresh", 3600));
+        var log = new RecordingLogger();
+        var sut = BuildSut(handler, store.Object, log);
+
+        var ok = await Send(sut);
+
+        ok.ShouldBeFalse();
+        handler.Bearers.ShouldBe(["stale", "fresh"]);
+        store.Verify(s => s.Invalidate(It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+        log.At(LogLevel.Error).ShouldHaveSingleItem().ShouldContain("attempts 2, status 401");
+    }
+
+    [Fact]
+    public async Task Unauthorized_with_no_fresh_token_is_final()
+    {
+        var handler = new ScriptedHandler((_, _) => Respond(HttpStatusCode.Unauthorized));
+        var store = StoreMock(("a", "stale")); // GetAsync hands back the same token
+        var log = new RecordingLogger();
+        var sut = BuildSut(handler, store.Object, log);
+
+        var ok = await Send(sut);
+
+        ok.ShouldBeFalse();
+        handler.Bodies.Count.ShouldBe(1);
+        store.Verify(s => s.Invalidate("a", "stale"), Times.Once);
+        log.At(LogLevel.Error).ShouldHaveSingleItem().ShouldContain("attempts 1, status 401");
+    }
+
+    [Fact]
+    public async Task Unauthorized_on_the_last_attempt_is_not_refreshed()
+    {
+        var handler = new ScriptedHandler((attempt, _) =>
+            Respond(attempt < MaxAttempts ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Unauthorized));
+        var store = StoreMock(("a", "stale"));
+        store.Setup(s => s.GetAsync("a", It.IsAny<CancellationToken>())).ReturnsAsync(("fresh", 3600));
+        var sut = BuildSut(handler, store.Object);
+
+        var ok = await Send(sut);
+
+        ok.ShouldBeFalse();
+        handler.Bodies.Count.ShouldBe(MaxAttempts);
+        store.Verify(s => s.Invalidate(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Unauthorized_then_failed_refresh_loses_the_report_with_one_error()
+    {
+        var handler = new ScriptedHandler((_, _) => Respond(HttpStatusCode.Unauthorized));
+        var store = StoreMock(("a", "stale"));
+        store.Setup(s => s.GetAsync("a", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("LWA refused the refresh token"));
+        var log = new RecordingLogger();
+        var sut = BuildSut(handler, store.Object, log);
+
+        var ok = await Send(sut);
+
+        ok.ShouldBeFalse();
+        handler.Bodies.Count.ShouldBe(1);
+        log.At(LogLevel.Error).ShouldHaveSingleItem();
+        log.Exceptions.ShouldHaveSingleItem().ShouldBeOfType<InvalidOperationException>();
+    }
+
+    private static string MessageId(string body)
+        => JsonDocument.Parse(body).RootElement.GetProperty("event").GetProperty("header").GetProperty("messageId").GetString()!;
+
     [Fact]
     public async Task Returns_true_and_makes_no_calls_when_no_grantees()
     {
@@ -274,11 +369,21 @@ public class EventGatewayClientTests
     }
 
     private static ITokenStore Store(params (string userId, string accessToken)[] tokens)
+        => StoreMock(tokens).Object;
+
+    /// <summary>
+    /// A store that lists <paramref name="tokens"/> and, by default, answers <c>GetAsync</c>
+    /// with the same token it listed: no fresh token to be had.
+    /// </summary>
+    private static Mock<ITokenStore> StoreMock(params (string userId, string accessToken)[] tokens)
     {
         var store = new Mock<ITokenStore>();
         store.Setup(s => s.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(tokens);
-        return store.Object;
+        foreach (var (userId, accessToken) in tokens)
+            store.Setup(s => s.GetAsync(userId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync((accessToken, 3600));
+        return store;
     }
 
     /// <summary>
@@ -330,8 +435,11 @@ public class EventGatewayClientTests
 
         public List<string?> ContentTypes { get; } = [];
 
+        public List<string?> Bearers { get; } = [];
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Bearers.Add(request.Headers.Authorization?.Parameter);
             Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
             ContentTypes.Add(request.Content.Headers.ContentType?.ToString());
             return await script(Bodies.Count, cancellationToken);

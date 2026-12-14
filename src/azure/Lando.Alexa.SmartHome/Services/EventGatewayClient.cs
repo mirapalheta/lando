@@ -30,11 +30,19 @@ namespace Lando.Alexa.SmartHome.Services;
 /// <see cref="RetryDelay"/>; any other status is final. Every attempt carries the same
 /// serialized event, so the gateway sees one <c>messageId</c> however many times it is sent.
 /// </para>
+/// <para>
+/// A 401 means the access token was rejected, typically because the skill was re-linked and
+/// the token was minted from the revoked grant (OPEN-ITEMS #214). Once per send, the client
+/// drops that token from <see cref="ITokenStore"/>, fetches a fresh one, and retries at once
+/// with the same <c>messageId</c> and the new bearer. A second 401 is final. The retry counts
+/// toward <see cref="AlexaApi.MaxAttempts"/>.
+/// </para>
 /// </remarks>
 public sealed class EventGatewayClient(HttpClient client, ITokenStore tokenStore, IOptions<JsonSerializerOptions> jsonOptions, ILogger<EventGatewayClient> logger) : IEventGatewayClient
 {
     private const string EventsPath = "v3/events";
     private const string TimeoutStatus = "timeout";
+    private const string UnauthorizedStatus = "401";
 
     /// <summary>
     /// The timeout for one attempt. Shorter than the client's own <see cref="HttpClient.Timeout"/>,
@@ -92,7 +100,9 @@ public sealed class EventGatewayClient(HttpClient client, ITokenStore tokenStore
             };
 
             // Serialized once, so a retry resends the same bytes and the same messageId.
+            // Only a token refresh after a 401 reserializes it, with the new bearer.
             var body = JsonSerializer.SerializeToUtf8Bytes(content, jsonOptions.Value);
+            var refreshed = false;
 
             while (true)
             {
@@ -111,6 +121,23 @@ public sealed class EventGatewayClient(HttpClient client, ITokenStore tokenStore
                 logger.LogWarning(
                     "ChangeReport for '{EndpointId}' attempt {Attempt} of {MaxAttempts} failed for user {UserId}: status {Status}, {ElapsedMs} ms",
                     endpointId, attempts, AlexaApi.MaxAttempts, userId, status, ElapsedMs(attemptStarted));
+
+                if (status == UnauthorizedStatus && !refreshed && attempts < AlexaApi.MaxAttempts)
+                {
+                    refreshed = true;
+                    tokenStore.Invalidate(userId, accessToken);
+                    var (fresh, _) = await tokenStore.GetAsync(userId, cancellationToken).ConfigureAwait(false);
+                    if (fresh != accessToken)
+                    {
+                        logger.LogInformation(
+                            "ChangeReport for '{EndpointId}': access token rejected for user {UserId}, retrying with a fresh one",
+                            endpointId, userId);
+                        accessToken = fresh;
+                        content.Event.Endpoint!.Scope!.Token = new(accessToken);
+                        body = JsonSerializer.SerializeToUtf8Bytes(content, jsonOptions.Value);
+                        continue;
+                    }
+                }
 
                 if (!retryable || attempts >= AlexaApi.MaxAttempts)
                 {

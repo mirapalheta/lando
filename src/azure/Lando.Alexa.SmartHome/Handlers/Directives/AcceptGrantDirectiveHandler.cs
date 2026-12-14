@@ -67,7 +67,7 @@ internal class AcceptGrantDirectiveHandler(IValidator<AcceptGrantPayload> valida
             }
 
             // Step 2: exchange the one-time code for a refresh+access token pair.
-            var minted = await store.Client.ExchangeCodeAsync(payload.Grant.Code, cancellationToken).ConfigureAwait(false);
+            var minted = await store.Client.ExchangeCodeAsync(payload.Grant.Code.Value!, cancellationToken).ConfigureAwait(false);
             if (string.IsNullOrEmpty(minted.RefreshToken))
             {
                 Logger.LogWarning("AcceptGrant: LWA returned access_token without refresh_token; cannot persist long-lived grant");

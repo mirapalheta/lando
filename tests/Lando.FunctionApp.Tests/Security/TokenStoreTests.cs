@@ -100,6 +100,110 @@ public sealed class TokenStoreTests : IDisposable
         _cache.TryGetValue("TokenStore->List", out _).ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task SaveAsync_EvictsCachedAccessToken_NextGetMintsFromNewRefreshToken()
+    {
+        // OPEN-ITEMS #214: after a skill relink the cached access token was minted from the
+        // revoked grant; SaveAsync must drop it so the next send uses the new grant.
+        _secretClient.SetupSequence(c => c.GetSecretAsync(SecretName, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("old-refresh")
+            .ReturnsAsync("new-refresh");
+        _tokenClient.Setup(c => c.RefreshAsync("old-refresh", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MakeToken("old-access"));
+        _tokenClient.Setup(c => c.RefreshAsync("new-refresh", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MakeToken("new-access"));
+
+        (await _sut.GetAsync(UserId, default)).value.ShouldBe("old-access");
+        await _sut.SaveAsync(UserId, "new-refresh", default);
+        (await _sut.GetAsync(UserId, default)).value.ShouldBe("new-access");
+    }
+
+    [Fact]
+    public async Task SaveAsync_RawUserId_EvictsTokenCachedByListAsync()
+    {
+        // The live shape: ListAsync caches under the sanitized id it reads from Key Vault,
+        // AcceptGrant saves under the raw LWA user_id. Both must hit one cache entry.
+        const string raw = "amzn1.account.ABC";
+        const string secret = "skill--amzn1-account-ABC";
+        _secretClient.Setup(c => c.ListKeysAsync(It.IsAny<CancellationToken>()))
+            .Returns(Keys(secret));
+        _secretClient.SetupSequence(c => c.GetSecretAsync(secret, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("old-refresh")
+            .ReturnsAsync("new-refresh");
+        _tokenClient.Setup(c => c.RefreshAsync("old-refresh", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MakeToken("old-access"));
+        _tokenClient.Setup(c => c.RefreshAsync("new-refresh", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MakeToken("new-access"));
+
+        (await _sut.ListAsync(default)).ShouldBe([("amzn1-account-ABC", "old-access")]);
+        await _sut.SaveAsync(raw, "new-refresh", default);
+
+        (await _sut.ListAsync(default)).ShouldBe([("amzn1-account-ABC", "new-access")]);
+        (await _sut.GetAsync(raw, default)).value.ShouldBe("new-access");
+    }
+
+    // ── Invalidate ───────────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Invalidate_BlankId_ThrowsArgumentException(string? id)
+    {
+        Should.Throw<ArgumentException>(() => _sut.Invalidate(id!, "tok"));
+    }
+
+    [Fact]
+    public async Task Invalidate_StaleToken_NextGetMintsFresh()
+    {
+        _secretClient.Setup(c => c.GetSecretAsync(SecretName, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("refresh");
+        _tokenClient.SetupSequence(c => c.RefreshAsync("refresh", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MakeToken("access1"))
+            .ReturnsAsync(MakeToken("access2"));
+
+        await _sut.GetAsync(UserId, default);
+        _sut.Invalidate(UserId, "access1");
+
+        (await _sut.GetAsync(UserId, default)).value.ShouldBe("access2");
+    }
+
+    [Fact]
+    public async Task Invalidate_TokenAlreadyReplaced_KeepsTheNewOne()
+    {
+        _secretClient.Setup(c => c.GetSecretAsync(SecretName, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("refresh");
+        _tokenClient.SetupSequence(c => c.RefreshAsync("refresh", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MakeToken("access2"))
+            .ReturnsAsync(MakeToken("access3"));
+
+        await _sut.GetAsync(UserId, default);  // caches access2
+        _sut.Invalidate(UserId, "access1");    // a late 401 on an older token
+
+        (await _sut.GetAsync(UserId, default)).value.ShouldBe("access2");
+        _tokenClient.Verify(c => c.RefreshAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public void Invalidate_DropsListCacheHoldingTheStaleToken()
+    {
+        _cache.Set("TokenStore->List", new[] { (UserId, "stale") });
+
+        _sut.Invalidate(UserId, "stale");
+
+        _cache.TryGetValue("TokenStore->List", out _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Invalidate_KeepsListCacheWithoutTheStaleToken()
+    {
+        _cache.Set("TokenStore->List", new[] { (UserId, "current") });
+
+        _sut.Invalidate(UserId, "stale");
+
+        _cache.TryGetValue("TokenStore->List", out _).ShouldBeTrue();
+    }
+
     // ── GetAsync ─────────────────────────────────────────────────────────────
 
     [Theory]

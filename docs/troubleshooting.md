@@ -144,8 +144,11 @@ whenever HA fires a `state_changed` event on a discovered entity.
 
 5. **Event Gateway does not answer, or answers `429` / `5xx`** —
    `EventGatewayClient` retries these: up to 3 attempts per grantee, 3 s
-   per attempt, 1 s apart, the same event each time. `400`, `401`, `403`
-   and `404` are not retried. Each send writes these log lines:
+   per attempt, 1 s apart, the same event each time. A `401` gets one
+   immediate resend with a freshly minted access token (logged as `access
+   token rejected for user <id>, retrying with a fresh one`); a second `401`
+   is final, and means the grant itself is gone: re-enable the skill.
+   `400`, `403` and `404` are not retried. Each send writes these log lines:
 
    | Level         | Line                                                                                                  | Meaning                                              |
    | ------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |

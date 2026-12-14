@@ -50,6 +50,18 @@ public interface ITokenStore
     Task<(string value, int expiresIn)> GetAsync(string id, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Drops the cached access token for the given grantee if it is still
+    /// <paramref name="staleAccessToken"/>, so the next <see cref="GetAsync"/> or
+    /// <see cref="ListAsync"/> mints a fresh one from the stored refresh token.
+    /// Called when a token the store handed out is rejected (HTTP 401). A token
+    /// another caller has already replaced is left alone, so a burst of
+    /// rejections costs one refresh, not one each.
+    /// </summary>
+    /// <param name="id">The <c>user_id</c> of the grantee.</param>
+    /// <param name="staleAccessToken">The access token that was rejected.</param>
+    void Invalidate(string id, string staleAccessToken);
+
+    /// <summary>
     /// Returns the <c>user_id</c> values and their corresponding tokens of all saved tokens.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>

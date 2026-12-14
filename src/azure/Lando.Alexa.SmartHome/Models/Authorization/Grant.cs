@@ -16,8 +16,10 @@ public sealed class Grant
     public string Type { get; set; } = GrantType.OAuth2AuthorizationCode;
 
     /// <summary>
-    /// The authorization code to redeem at the LWA token endpoint..
+    /// The authorization code to redeem at the LWA token endpoint. A
+    /// <see cref="SecureString"/> so the directive log line masks it, like
+    /// <see cref="Grantee.Token"/>; read <see cref="SecureString.Value"/> for the exchange.
     /// </summary>
     [JsonPropertyName("code")]
-    public string Code { get; set; } = string.Empty;
+    public SecureString Code { get; set; } = new(default);
 }

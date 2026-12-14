@@ -50,7 +50,9 @@ public sealed class TokenStore(string name, ITokenClient tokenClient, ISecretCli
         await secretClient.SetSecretAsync(secretName, refreshToken, cancellationToken).ConfigureAwait(false);
 
         // A new refresh token invalidates any cached access token derived from the prior one.
-        cache.Remove(secretName);
+        // The key must be the one GetAsync caches under (OPEN-ITEMS #214: it was not, and a
+        // skill relink left ChangeReports on the revoked token until it expired).
+        cache.Remove(AccessTokenCacheKey(id));
         cache.Remove(ListCacheKey);
     }
 
@@ -59,7 +61,7 @@ public sealed class TokenStore(string name, ITokenClient tokenClient, ISecretCli
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id, nameof(id));
 
-        return await cache.GetOrCreateAsync($"{nameof(TokenStore)}:{id}", async entry =>
+        return await cache.GetOrCreateAsync(AccessTokenCacheKey(id), async entry =>
         {
             var token = await LoadTokenAsync(id, cancellationToken).ConfigureAwait(false);
 
@@ -68,6 +70,24 @@ public sealed class TokenStore(string name, ITokenClient tokenClient, ISecretCli
 
             return (token.AccessToken, token.ExpiresIn);
         }).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public void Invalidate(string id, string staleAccessToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id, nameof(id));
+
+        var key = AccessTokenCacheKey(id);
+        if (cache.TryGetValue(key, out (string value, int expiresIn) cached) && cached.value != staleAccessToken)
+            return; // already replaced by another caller
+
+        logger.LogInformation("Dropping rejected access token for token id '{TokenId}'", id);
+        cache.Remove(key);
+
+        if (cache.TryGetValue(ListCacheKey, out (string userId, string value)[]? list)
+            && list is not null
+            && list.Any(t => t.value == staleAccessToken))
+            cache.Remove(ListCacheKey);
     }
 
     /// <inheritdoc />
@@ -114,6 +134,13 @@ public sealed class TokenStore(string name, ITokenClient tokenClient, ISecretCli
 
         return minted;
     }
+
+    // Keyed by the secret name, not the raw id: SaveAsync gets the raw user_id
+    // (amzn1.account.X) while ListAsync calls GetAsync with the sanitized suffix it
+    // reads back from Key Vault (amzn1-account-X). Both must land on one entry.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private string AccessTokenCacheKey(string id)
+        => $"{nameof(TokenStore)}:{SecretNameFor(id)}";
 
     // Key Vault requires names match [A-Za-z0-9-]{1,127}. Hash the user_id to a
     // stable, scheme-compliant suffix. Hash is for formatting, not security.

@@ -67,6 +67,15 @@ base class runs the same pipeline for every directive:
    `SecureString` whenever the request flows through the logging
    middleware (see `SecureString.WithRedactionEnabled`).
 
+Redaction is by type, so any secret in a request model must be declared
+`SecureString` or it is logged in clear. Smart Home directives log twice:
+the `Request(…)` line serialises the envelope, where `Directive.Payload` is a
+raw `JsonElement` that does not appear in the log, and the `Handling directive
+… with payload:` line serialises the typed payload under redaction. Every
+secret in a typed payload (`Grant.Code`, `Grantee.Token`, `Scope.Token`,
+`CorrelationToken`) is a `SecureString`. Validators check `.Value`, because
+`NotEmpty` on the struct only rejects `default`.
+
 Validators and handlers are registered as a _pair_ under a shared DI key
 (see `AddRequestHandler<,,>`): the same key resolves both, so there is no
 code path that can hit a handler without going through its validator.
@@ -287,7 +296,10 @@ and the customer's UI silently stops updating.
 `EventGatewayClient` sends each grantee's event up to 3 times, with a 3 s
 timeout per attempt and 1 s between attempts. It retries a timeout, a
 transport error, `429` and `5xx`, and resends the same serialized event, so
-the `messageId` does not change. Any other status is final. The sends run
+the `messageId` does not change. A `401` means the access token was rejected
+(typically a skill re-link revoked the grant it was minted from): once per
+send, the client drops that token from `ITokenStore`, fetches a fresh one and
+resends at once, same `messageId`, new bearer. Any other status is final. The sends run
 inside the WebSocket loop, so a report that fails all 3 attempts holds the
 next event for up to 11 s.
 
@@ -301,7 +313,11 @@ suffixes of the LWA `user_id` (hashed for Key Vault's
 `[A-Za-z0-9-]{1,127}` naming rule, not for security). Access tokens are
 minted on demand from the refresh token and cached in `IMemoryCache`
 for the smaller of the token's actual remaining lifetime (minus a 60s
-safety buffer) and one hour.
+safety buffer) and one hour. The cache key is the Key Vault secret name, so
+the raw `user_id` that `SaveAsync` gets at AcceptGrant and the sanitized form
+`ListAsync` reads back from Key Vault land on one entry: saving a new refresh
+token evicts the access token minted from the old one. `Invalidate(userId,
+staleToken)` drops a rejected token unless another caller already replaced it.
 
 Pulling the persistence concern behind `ITokenStore`
 (`Lando.Abstractions/Security/ITokenStore.cs`) is what keeps the

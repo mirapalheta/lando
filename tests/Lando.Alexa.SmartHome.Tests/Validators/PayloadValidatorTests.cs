@@ -1,3 +1,4 @@
+using System.Linq;
 using Lando.Alexa.SmartHome.Models.Authorization;
 using Lando.Alexa.SmartHome.Models.Interfaces.BrightnessController;
 using Lando.Alexa.SmartHome.Models.Interfaces.ColorController;
@@ -261,9 +262,30 @@ public class PayloadValidatorTests
     {
         var payload = new AcceptGrantPayload
         {
-            Grant = new Grant { Type = GrantType.OAuth2AuthorizationCode, Code = "the-code" },
+            Grant = new Grant { Type = GrantType.OAuth2AuthorizationCode, Code = new SecureString("the-code") },
             Grantee = new Grantee { Type = "BearerToken", Token = new SecureString("bearer") },
         };
         new AcceptGrantPayloadValidator().Validate(payload).IsValid.ShouldBeTrue();
+    }
+
+    /// <summary>
+    /// <c>NotEmpty</c> on a <see cref="SecureString"/> struct only rejects <c>default</c>;
+    /// the rules check <c>.Value</c> so an empty string is rejected too.
+    /// </summary>
+    [Theory]
+    [InlineData("", "bearer", "AcceptGrant.payload.grant.code is required")]
+    [InlineData(null, "bearer", "AcceptGrant.payload.grant.code is required")]
+    [InlineData("the-code", "", "AcceptGrant.payload.grantee.token is required")]
+    [InlineData("the-code", null, "AcceptGrant.payload.grantee.token is required")]
+    public void AcceptGrant_rejects_empty_secret_values(string? code, string? token, string expected)
+    {
+        var payload = new AcceptGrantPayload
+        {
+            Grant = new Grant { Type = GrantType.OAuth2AuthorizationCode, Code = new SecureString(code) },
+            Grantee = new Grantee { Type = "BearerToken", Token = new SecureString(token) },
+        };
+        var result = new AcceptGrantPayloadValidator().Validate(payload);
+        result.IsValid.ShouldBeFalse();
+        result.Errors.Select(e => e.ErrorMessage).ShouldContain(expected);
     }
 }
