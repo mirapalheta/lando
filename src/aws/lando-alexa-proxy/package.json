@@ -20,19 +20,19 @@
     "node": ">=26"
   },
   "dependencies": {
-    "@aws-sdk/client-secrets-manager": "^3.1189.0"
+    "@aws-sdk/client-secrets-manager": "^3.1190.0"
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.165",
     "@types/node": "^26.6.12",
-    "@typescript-eslint/eslint-plugin": "^8.73.0",
-    "@typescript-eslint/parser": "^8.73.0",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/parser": "^8.76.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
-    "prettier": "^3.10.2",
+    "prettier": "^3.10.3",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.73.0"
+    "typescript-eslint": "^8.76.0"
   },
   "allowScripts": {
     "esbuild@0.28.2": true
